@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Моя читалка</title>
+
+    <!-- PWA-манифест -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Читалка">
+
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            margin: 0;
+            padding: 16px;
+            background: #f5f5f7;
+            color: #1d1d1f;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        textarea {
+            width: 100%;
+            height: 200px;
+            font-size: 16px;
+            padding: 12px;
+            border-radius: 12px;
+            border: 1px solid #ccc;
+            box-sizing: border-box;
+            margin-bottom: 12px;
+        }
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        button, .btn {
+            background: #007aff;
+            color: white;
+            border: none;
+            padding: 12px 18px;
+            border-radius: 12px;
+            font-size: 16px;
+            cursor: pointer;
+            flex: 1;
+            min-width: 80px;
+            text-align: center;
+        }
+        button:active { background: #005bbf; }
+        select {
+            padding: 10px;
+            border-radius: 12px;
+            border: 1px solid #ccc;
+            font-size: 16px;
+            flex: 2;
+        }
+        .rate-box {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        input[type=range] { flex: 1; }
+        .file-area {
+            margin: 12px 0;
+        }
+        .install-prompt {
+            display: none;
+            background: #e0e7ff;
+            padding: 12px;
+            border-radius: 12px;
+            margin-bottom: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>📖 Моя читалка</h2>
+        <div class="install-prompt" id="installPrompt">
+            Нажмите «Поделиться» → «На экран «Домой»», чтобы установить приложение и слушать офлайн.
+        </div>
+
+        <textarea id="textInput" placeholder="Вставьте или напишите текст...">Привет! Я создал своё приложение для озвучки текста. Всё работает без интернета.</textarea>
+
+        <div class="file-area">
+            <input type="file" id="fileInput" accept=".txt">
+        </div>
+
+        <div class="controls">
+            <select id="voiceSelect"></select>
+        </div>
+
+        <div class="rate-box">
+            <span>Скорость:</span>
+            <input type="range" id="rateSlider" min="0.5" max="2" step="0.1" value="1">
+            <span id="rateValue">1x</span>
+        </div>
+
+        <div class="controls">
+            <button id="speakBtn">▶️ Озвучить</button>
+            <button id="pauseBtn">⏸️ Пауза</button>
+            <button id="stopBtn">⏹️ Стоп</button>
+        </div>
+    </div>
+
+    <script>
+        // Регистрация Service Worker для офлайн-работы
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js');
+        }
+
+        // Показываем подсказку по установке (для iOS)
+        const isIos = /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+        const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+        if (isIos && !isStandalone) {
+            document.getElementById('installPrompt').style.display = 'block';
+        }
+
+        // ----- Web Speech API -----
+        const textInput = document.getElementById('textInput');
+        const voiceSelect = document.getElementById('voiceSelect');
+        const rateSlider = document.getElementById('rateSlider');
+        const rateValue = document.getElementById('rateValue');
+        const speakBtn = document.getElementById('speakBtn');
+        const pauseBtn = document.getElementById('pauseBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const fileInput = document.getElementById('fileInput');
+
+        let synth = window.speechSynthesis;
+        let voices = [];
+        let utteranceQueue = [];           // очередь кусочков текста
+        let currentChunkIndex = 0;        // индекс текущего произносимого куска
+        const MAX_CHARS_PER_UTTERANCE = 220; // безопасный лимит для любых голосов
+
+        // Загрузка голосов
+        function loadVoices() {
+            const allVoices = synth.getVoices();
+const russianVoices = allVoices.filter(v => v.lang.startsWith('ru'));
+const englishVoices = allVoices.filter(v => v.lang.startsWith('en'));
+
+// Русские голоса обычно звучат лучше для русского текста.
+// Но на некоторых устройствах английские голоса 'Daniel' или 'Samantha' могут 
+// удивительно хорошо читать русский, хоть и с акцентом.
+voices = [...russianVoices, ...englishVoices]; 
+            if (voices.length === 0) {
+                voices = synth.getVoices();
+            }
+            voiceSelect.innerHTML = voices.map((v, i) => 
+                `<option value="${i}">${v.name} (${v.lang})</option>`
+            ).join('');
+        }
+        loadVoices();
+        if (synth.onvoiceschanged !== undefined) {
+            synth.onvoiceschanged = loadVoices;
+        }
+
+        // Слайдер скорости
+        rateSlider.addEventListener('input', () => {
+            rateValue.textContent = rateSlider.value + 'x';
+        });
+
+        // Загрузка текста из файла
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(ev) {
+                textInput.value = ev.target.result;
+            };
+            reader.readAsText(file, 'UTF-8');
+        });
+
+        // Разбивка текста на фрагменты по знакам препинания (в пределах лимита)
+        function splitText(text) {
+            const chunks = [];
+            let start = 0;
+            while (start < text.length) {
+                let end = start + MAX_CHARS_PER_UTTERANCE;
+                if (end >= text.length) {
+                    chunks.push(text.substring(start).trim());
+                    break;
+                }
+                // Ищем последний знак препинания в диапазоне, чтобы не резать слово/фразу
+                const searchEnd = Math.min(end, text.length);
+                const slice = text.substring(start, searchEnd);
+                // Ищем точку, восклицательный, вопросительный, многоточие, перевод строки, точку с запятой, двоеточие
+                const lastPunct = Math.max(
+                    slice.lastIndexOf('.'),
+                    slice.lastIndexOf('!'),
+                    slice.lastIndexOf('?'),
+                    slice.lastIndexOf('…'),
+                    slice.lastIndexOf('\n'),
+                    slice.lastIndexOf(';'),
+                    slice.lastIndexOf(':')
+                );
+                if (lastPunct > 0) {
+                    end = start + lastPunct + 1;
+                } else {
+                    // Если знаков нет, ищем пробел
+                    const lastSpace = slice.lastIndexOf(' ');
+                    if (lastSpace > 0) {
+                        end = start + lastSpace;
+                    }
+                }
+                chunks.push(text.substring(start, end).trim());
+                start = end;
+            }
+            return chunks.filter(ch => ch.length > 0);
+        }
+
+        // Произнести следующий кусок из очереди
+        function speakNextChunk() {
+            if (currentChunkIndex >= utteranceQueue.length) {
+                // Всё прочитано
+                return;
+            }
+            const chunk = utteranceQueue[currentChunkIndex];
+            const utterance = new SpeechSynthesisUtterance(chunk);
+            const selectedVoiceIndex = voiceSelect.value;
+            if (voices[selectedVoiceIndex]) {
+                utterance.voice = voices[selectedVoiceIndex];
+            }
+            utterance.rate = parseFloat(rateSlider.value);
+            utterance.lang = 'ru-RU';
+
+            // Когда текущий фрагмент закончится, переходим к следующему
+            utterance.onend = function() {
+                currentChunkIndex++;
+                speakNextChunk();
+            };
+
+            // Обработка ошибок (на случай, если какой-то голос откажется читать)
+            utterance.onerror = function(e) {
+                // Пропускаем проблемный кусок и идём дальше
+                if (e.error !== 'canceled') {
+                    currentChunkIndex++;
+                    speakNextChunk();
+                }
+            };
+
+            synth.speak(utterance);
+        }
+
+        // Главная функция озвучивания
+        function speak() {
+            // Если идёт воспроизведение, останавливаем старое
+            if (synth.speaking || synth.paused) {
+                synth.cancel();
+            }
+
+            const text = textInput.value.trim();
+            if (!text) return;
+
+            // Разбиваем текст на кусочки
+            utteranceQueue = splitText(text);
+            currentChunkIndex = 0;
+
+            // Запускаем воспроизведение с первого куска
+            speakNextChunk();
+        }
+
+        speakBtn.addEventListener('click', speak);
+
+        // Пауза / продолжение
+        pauseBtn.addEventListener('click', () => {
+            if (synth.speaking && !synth.paused) {
+                synth.pause();
+            } else if (synth.paused) {
+                synth.resume();
+            }
+        });
+
+        // Полная остановка
+        stopBtn.addEventListener('click', () => {
+            synth.cancel();
+            utteranceQueue = [];
+            currentChunkIndex = 0;
+        });
+    </script>
+</body>
+</html>

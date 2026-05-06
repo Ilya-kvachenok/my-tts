@@ -1,0 +1,16 @@
+{
+    "name": "Моя читалка",
+    "short_name": "Читалка",
+    "start_url": "./index.html",
+    "display": "standalone",
+    "background_color": "#f5f5f7",
+    "theme_color": "#007aff",
+    "description": "Озвучивание текста без интернета",
+    "icons": [
+        {
+            "src": "icon.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        }
+    ]
+}
